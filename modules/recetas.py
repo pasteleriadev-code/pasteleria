@@ -25,8 +25,80 @@ def calcular_precio_sugerido(costo_receta: float) -> float:
     return float(precio_redondeado)
 
 
+def _render_config_costo_operativo() -> float:
+    """
+    Bloque provisorio para calcular el Costo Operativo por Minuto (CIF)
+    a partir de gastos generales estimados y horas/minutos de producción.
+    """
+    if "cif_gastos_mensuales" not in st.session_state:
+        st.session_state.cif_gastos_mensuales = 0.0
+    if "cif_unidad_tiempo" not in st.session_state:
+        st.session_state.cif_unidad_tiempo = "Horas"
+    if "cif_tiempo_periodo" not in st.session_state:
+        st.session_state.cif_tiempo_periodo = 160.0
+
+    minutos_totales = (
+        st.session_state.cif_tiempo_periodo * 60.0
+        if st.session_state.cif_unidad_tiempo == "Horas"
+        else st.session_state.cif_tiempo_periodo
+    )
+    costo_por_minuto = (
+        (st.session_state.cif_gastos_mensuales / minutos_totales)
+        if minutos_totales > 0
+        else 0.0
+    )
+
+    with st.expander(
+        f"⚙️ Costo Operativo por Minuto (CIF Provisorio): **${costo_por_minuto:,.2f} / min**",
+        expanded=False
+    ):
+        st.caption(
+            "Carga provisoria: suma gastos como luz, gas, agua, alquiler o sueldos y divídelos "
+            "por el tiempo total de producción del período."
+        )
+        c1, c2, c3 = st.columns([2, 1.2, 1.8])
+        gastos_input = c1.number_input(
+            "Gastos Operativos del Período ($)",
+            min_value=0.0,
+            step=10000.0,
+            format="%.2f",
+            value=float(st.session_state.cif_gastos_mensuales),
+            key="input_cif_gastos"
+        )
+        unidad_input = c2.selectbox(
+            "Unidad de Tiempo",
+            options=["Horas", "Minutos"],
+            index=0 if st.session_state.cif_unidad_tiempo == "Horas" else 1,
+            key="sb_cif_unidad"
+        )
+        tiempo_input = c3.number_input(
+            f"Tiempo de Producción ({unidad_input})",
+            min_value=0.0,
+            step=10.0,
+            format="%.2f",
+            value=float(st.session_state.cif_tiempo_periodo),
+            key="input_cif_tiempo"
+        )
+
+        st.session_state.cif_gastos_mensuales = gastos_input
+        st.session_state.cif_unidad_tiempo = unidad_input
+        st.session_state.cif_tiempo_periodo = tiempo_input
+
+        minutos_totales = tiempo_input * 60.0 if unidad_input == "Horas" else tiempo_input
+        costo_por_minuto = (gastos_input / minutos_totales) if minutos_totales > 0 else 0.0
+
+        m1, m2, m3 = st.columns(3)
+        m1.metric("Minutos Totales del Período", f"{minutos_totales:,.0f} min")
+        m2.metric("Costo por Minuto", f"${costo_por_minuto:,.2f}")
+        m3.metric("Costo por Hora (60 min)", f"${costo_por_minuto * 60:,.2f}")
+
+    return float(costo_por_minuto)
+
+
 def show_modulo_recetas():
     st.header("🧾 Recetario y Producción")
+
+    costo_por_minuto = _render_config_costo_operativo()
 
     tab_catalogo, tab_nueva, tab_editar, tab_producir = st.tabs([
         "📖 Catálogo de Recetas",
@@ -79,24 +151,29 @@ def show_modulo_recetas():
                                 "Subtotal ($)": subtotal
                             })
 
-                    costo_total = costo_ingredientes + costo_packaging
+                    tiempo_min = float(r.get("tiempo_preparacion_min") or 0)
+                    costo_operativo = tiempo_min * costo_por_minuto
+                    costo_total = costo_ingredientes + costo_packaging + costo_operativo
                     rendimiento = r["rendimiento_porciones"] or 1
 
                     with st.expander(
                         f"🎂 {r['nombre']} — Costo Total: ${costo_total:,.2f} | Rendimiento: {rendimiento} porciones"
                     ):
-                        c_m1, c_m2, c_m3, c_m4 = st.columns(4)
-                        c_m1.metric("Ingredientes Comestibles", f"${costo_ingredientes:,.2f}")
-                        c_m2.metric("Packaging / Empaque", f"${costo_packaging:,.2f}")
-                        c_m3.metric("Costo Total Lote", f"${costo_total:,.2f}")
+                        c_m1, c_m2, c_m3, c_m4, c_m5 = st.columns(5)
+                        c_m1.metric("Ingredientes", f"${costo_ingredientes:,.2f}")
+                        c_m2.metric("Packaging", f"${costo_packaging:,.2f}")
+                        c_m3.metric("Costo Operativo (CIF)", f"${costo_operativo:,.2f}")
+                        c_m4.metric("Costo Total Lote", f"${costo_total:,.2f}")
 
                         precio_sug = calcular_precio_sugerido(costo_total)
-                        c_m4.metric("Precio Venta Sugerido", f"${precio_sug:,.2f}")
+                        c_m5.metric("Precio Venta Sugerido", f"${precio_sug:,.2f}")
 
                         if r.get("descripcion"):
                             st.markdown(f"**Preparación:** {r['descripcion']}")
-                        if r.get("tiempo_preparacion_min"):
-                            st.markdown(f"⏱️ **Tiempo estimado:** {r['tiempo_preparacion_min']} minutos")
+                        st.markdown(
+                            f"⏱️ **Tiempo estimado:** {int(tiempo_min)} minutos "
+                            f"*(${costo_por_minuto:,.2f}/min)*"
+                        )
 
                         if detalles_list:
                             df_det = pd.DataFrame(detalles_list)
@@ -374,18 +451,20 @@ def show_modulo_recetas():
             if todos_los_items:
                 subtotal_ingredientes = sum(item["subtotal"] for item in st.session_state.borrador_ingredientes)
                 subtotal_packaging = sum(item["subtotal"] for item in st.session_state.borrador_packaging)
-                total_receta = subtotal_ingredientes + subtotal_packaging
+                costo_operativo_new = float(r_tiempo) * costo_por_minuto
+                total_receta = subtotal_ingredientes + subtotal_packaging + costo_operativo_new
 
                 precio_sugerido_calculado = calcular_precio_sugerido(total_receta)
 
                 st.markdown("---")
                 st.markdown("#### 💰 Desglose de Costos y Precio de Venta")
 
-                col_met1, col_met2, col_met3, col_met4 = st.columns(4)
-                col_met1.metric("Costo Ingredientes", f"${subtotal_ingredientes:,.2f}")
-                col_met2.metric("Costo Packaging", f"${subtotal_packaging:,.2f}")
-                col_met3.metric("Costo Total Lote", f"${total_receta:,.2f}")
-                col_met4.metric("Precio Sugerido (100% Margen)", f"${precio_sugerido_calculado:,.2f}")
+                col_met1, col_met2, col_met3, col_met4, col_met5 = st.columns(5)
+                col_met1.metric("Ingredientes", f"${subtotal_ingredientes:,.2f}")
+                col_met2.metric("Packaging", f"${subtotal_packaging:,.2f}")
+                col_met3.metric("Operativo (CIF)", f"${costo_operativo_new:,.2f}")
+                col_met4.metric("Costo Total Lote", f"${total_receta:,.2f}")
+                col_met5.metric("Precio Sugerido", f"${precio_sugerido_calculado:,.2f}")
 
                 precio_venta_final = st.number_input(
                     "Precio Venta Inicial Final ($)",
@@ -564,16 +643,18 @@ def show_modulo_recetas():
             if st.session_state.edit_detalles:
                 sub_ing = sum(item["subtotal"] for item in st.session_state.edit_detalles if item["rubro"] != NOMBRE_RUBRO_PACKAGING)
                 sub_pkg = sum(item["subtotal"] for item in st.session_state.edit_detalles if item["rubro"] == NOMBRE_RUBRO_PACKAGING)
-                total_receta_edit = sub_ing + sub_pkg
+                costo_operativo_edit = float(edit_tiempo) * costo_por_minuto
+                total_receta_edit = sub_ing + sub_pkg + costo_operativo_edit
                 precio_sug_edit = calcular_precio_sugerido(total_receta_edit)
 
                 st.markdown("---")
                 st.markdown("#### 💰 Resumen de Costos Actualizados")
-                em1, em2, em3, em4 = st.columns(4)
-                em1.metric("Costo Ingredientes", f"${sub_ing:,.2f}")
-                em2.metric("Costo Packaging", f"${sub_pkg:,.2f}")
-                em3.metric("Costo Total Lote", f"${total_receta_edit:,.2f}")
-                em4.metric("Precio Sugerido", f"${precio_sug_edit:,.2f}")
+                em1, em2, em3, em4, em5 = st.columns(5)
+                em1.metric("Ingredientes", f"${sub_ing:,.2f}")
+                em2.metric("Packaging", f"${sub_pkg:,.2f}")
+                em3.metric("Operativo (CIF)", f"${costo_operativo_edit:,.2f}")
+                em4.metric("Costo Total Lote", f"${total_receta_edit:,.2f}")
+                em5.metric("Precio Sugerido", f"${precio_sug_edit:,.2f}")
 
                 if st.button("💾 Guardar Cambios de la Receta", type="primary", use_container_width=True, key="btn_save_edit_receta"):
                     if not edit_nombre.strip():
@@ -635,28 +716,44 @@ def show_modulo_recetas():
                 r_seleccionada = st.selectbox("Seleccionar Receta a Cocinar", list(dict_r_prod.keys()), key="sb_prod_receta")
                 receta_obj = dict_r_prod[r_seleccionada]
 
-                cp1, cp2 = st.columns(2)
+                cp1, cp2, cp3 = st.columns(3)
                 lotes = cp1.number_input("Cantidad de Tandas / Lotes a Cocinar", min_value=1, value=1, key="num_prod_lotes")
-                porciones_totales = lotes * (receta_obj["rendimiento_porciones"] or 1)
+                rendimiento_base = receta_obj["rendimiento_porciones"] or 1
+                porciones_totales = lotes * rendimiento_base
+                minutos_base = float(receta_obj.get("tiempo_preparacion_min") or 0)
+                minutos_totales = minutos_base * lotes
+
                 cp2.metric("Unidades/Porciones Producidas", porciones_totales)
+                cp3.metric("Tiempo Total Estimado", f"{minutos_totales:,.0f} min")
 
                 st.markdown("##### 🔍 Verificación de Stock (Ingredientes + Packaging)")
                 detalles = receta_obj.get("receta_detalles", [])
 
                 suficiente = True
                 items_produccion = []
+                costo_insumos_prod = 0.0
+                costo_packaging_prod = 0.0
 
                 for d in detalles:
                     ins = d.get("insumos")
                     if ins:
                         cant_requerida = float(d["cantidad"]) * lotes
                         stock_actual = float(ins["stock_actual"] or 0)
+                        costo_u = float(ins["costo_unidad"] or 0)
+                        subtotal_prod = cant_requerida * costo_u
+
                         ok = stock_actual >= cant_requerida
                         if not ok:
                             suficiente = False
 
                         rubro_ins = ins.get("rubro", "")
-                        tipo_label = "📦 Packaging" if rubro_ins == NOMBRE_RUBRO_PACKAGING else "🥣 Ingrediente"
+                        is_pkg = rubro_ins == NOMBRE_RUBRO_PACKAGING
+                        if is_pkg:
+                            costo_packaging_prod += subtotal_prod
+                        else:
+                            costo_insumos_prod += subtotal_prod
+
+                        tipo_label = "📦 Packaging" if is_pkg else "🥣 Ingrediente"
 
                         items_produccion.append({
                             "insumo_id": ins["id"],
@@ -673,6 +770,19 @@ def show_modulo_recetas():
                     use_container_width=True,
                     hide_index=True
                 )
+
+                # Prorrateo del costo operativo por tanda y por lote
+                costo_operativo_total = minutos_totales * costo_por_minuto
+                costo_operativo_por_lote = costo_operativo_total / lotes if lotes > 0 else 0.0
+                costo_total_produccion = costo_insumos_prod + costo_packaging_prod + costo_operativo_total
+                costo_por_porcion = costo_total_produccion / porciones_totales if porciones_totales > 0 else 0.0
+
+                st.markdown("##### 📊 Prorrateo de Costos de Esta Producción")
+                pr1, pr2, pr3, pr4 = st.columns(4)
+                pr1.metric("CIF Total Producción", f"${costo_operativo_total:,.2f}")
+                pr2.metric("CIF por Lote", f"${costo_operativo_por_lote:,.2f}")
+                pr3.metric("Costo Total Producción", f"${costo_total_produccion:,.2f}")
+                pr4.metric("Costo por Porción/Unidad", f"${costo_por_porcion:,.2f}")
 
                 if not suficiente:
                     st.error("⚠️ No hay suficiente stock de insumos o packaging para producir estas tandas.")
@@ -693,7 +803,13 @@ def show_modulo_recetas():
                         supabase.table("productos").update({"stock_actual": nuevo_stock_prod}).eq("id", prod_target["id"]).execute()
                         st.success(f"🎉 ¡Producción registrada! Se descontaron insumos/packaging y se sumaron **+{porciones_totales} unidades** al catálogo.")
                     else:
-                        costo_lote = sum(float(d["cantidad"]) * float(d.get("insumos", {}).get("costo_unidad") or 0) for d in detalles)
+                        costo_lote = (
+                            sum(
+                                float(d["cantidad"]) * float(d.get("insumos", {}).get("costo_unidad") or 0)
+                                for d in detalles
+                            )
+                            + (minutos_base * costo_por_minuto)
+                        )
                         precio_sug_fallback = calcular_precio_sugerido(costo_lote)
 
                         supabase.table("productos").insert({
