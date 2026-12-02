@@ -27,24 +27,44 @@ def calcular_precio_sugerido(costo_receta: float) -> float:
 
 def _render_config_costo_operativo() -> float:
     """
-    Bloque provisorio para calcular el Costo Operativo por Minuto (CIF)
-    a partir de gastos generales estimados y horas/minutos de producción.
+    Lee y persiste en Supabase los parámetros provisorios del Costo Operativo por Minuto (CIF)
+    para que no se pierdan al cerrar o reiniciar la aplicación.
     """
-    if "cif_gastos_mensuales" not in st.session_state:
+    if "cif_loaded" not in st.session_state:
+        st.session_state.cif_id = None
         st.session_state.cif_gastos_mensuales = 0.0
-    if "cif_unidad_tiempo" not in st.session_state:
         st.session_state.cif_unidad_tiempo = "Horas"
-    if "cif_tiempo_periodo" not in st.session_state:
         st.session_state.cif_tiempo_periodo = 160.0
 
-    minutos_totales = (
+        try:
+            res_cif = (
+                supabase.table("configuracion_cif")
+                .select("*")
+                .order("id")
+                .limit(1)
+                .execute()
+            )
+            filas_cif = res_cif.data or []
+            if filas_cif:
+                fila = filas_cif[0]
+                st.session_state.cif_id = fila["id"]
+                st.session_state.cif_gastos_mensuales = float(fila.get("gastos_mensuales") or 0.0)
+                unidad_bd = fila.get("unidad_tiempo") or "Horas"
+                st.session_state.cif_unidad_tiempo = unidad_bd if unidad_bd in ["Horas", "Minutos"] else "Horas"
+                st.session_state.cif_tiempo_periodo = float(fila.get("tiempo_periodo") or 0.0)
+        except Exception as e:
+            st.warning(f"No se pudo cargar la configuración CIF desde Supabase: {e}")
+
+        st.session_state.cif_loaded = True
+
+    minutos_actuales = (
         st.session_state.cif_tiempo_periodo * 60.0
         if st.session_state.cif_unidad_tiempo == "Horas"
         else st.session_state.cif_tiempo_periodo
     )
     costo_por_minuto = (
-        (st.session_state.cif_gastos_mensuales / minutos_totales)
-        if minutos_totales > 0
+        (st.session_state.cif_gastos_mensuales / minutos_actuales)
+        if minutos_actuales > 0
         else 0.0
     )
 
@@ -53,8 +73,8 @@ def _render_config_costo_operativo() -> float:
         expanded=False
     ):
         st.caption(
-            "Carga provisoria: suma gastos como luz, gas, agua, alquiler o sueldos y divídelos "
-            "por el tiempo total de producción del período."
+            "Carga provisoria persistida en Supabase: suma gastos como luz, gas, agua, alquiler o sueldos "
+            "y divídelos por el tiempo total de producción del período."
         )
         c1, c2, c3 = st.columns([2, 1.2, 1.8])
         gastos_input = c1.number_input(
@@ -80,17 +100,36 @@ def _render_config_costo_operativo() -> float:
             key="input_cif_tiempo"
         )
 
-        st.session_state.cif_gastos_mensuales = gastos_input
-        st.session_state.cif_unidad_tiempo = unidad_input
-        st.session_state.cif_tiempo_periodo = tiempo_input
-
-        minutos_totales = tiempo_input * 60.0 if unidad_input == "Horas" else tiempo_input
-        costo_por_minuto = (gastos_input / minutos_totales) if minutos_totales > 0 else 0.0
+        minutos_preview = tiempo_input * 60.0 if unidad_input == "Horas" else tiempo_input
+        costo_min_preview = (gastos_input / minutos_preview) if minutos_preview > 0 else 0.0
 
         m1, m2, m3 = st.columns(3)
-        m1.metric("Minutos Totales del Período", f"{minutos_totales:,.0f} min")
-        m2.metric("Costo por Minuto", f"${costo_por_minuto:,.2f}")
-        m3.metric("Costo por Hora (60 min)", f"${costo_por_minuto * 60:,.2f}")
+        m1.metric("Minutos Totales del Período", f"{minutos_preview:,.0f} min")
+        m2.metric("Costo por Minuto", f"${costo_min_preview:,.2f}")
+        m3.metric("Costo por Hora (60 min)", f"${costo_min_preview * 60:,.2f}")
+
+        if st.button("💾 Guardar CIF en Supabase", use_container_width=True, key="btn_save_cif"):
+            try:
+                payload = {
+                    "gastos_mensuales": float(gastos_input),
+                    "unidad_tiempo": unidad_input,
+                    "tiempo_periodo": float(tiempo_input),
+                    "updated_at": "now()"
+                }
+                if st.session_state.cif_id is not None:
+                    supabase.table("configuracion_cif").update(payload).eq("id", st.session_state.cif_id).execute()
+                else:
+                    ins_res = supabase.table("configuracion_cif").insert(payload).execute()
+                    if ins_res.data:
+                        st.session_state.cif_id = ins_res.data[0]["id"]
+
+                st.session_state.cif_gastos_mensuales = float(gastos_input)
+                st.session_state.cif_unidad_tiempo = unidad_input
+                st.session_state.cif_tiempo_periodo = float(tiempo_input)
+                st.success("✅ Configuración CIF guardada.")
+                st.rerun()
+            except Exception as e:
+                st.error(f"Error al guardar CIF: {e}")
 
     return float(costo_por_minuto)
 
