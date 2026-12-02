@@ -567,6 +567,9 @@ def show_modulo_recetas():
     with tab_editar:
         st.subheader("✏️ Modificar Receta Existente")
 
+        if "edit_item_idx" not in st.session_state:
+            st.session_state.edit_item_idx = None
+
         res_recetas_edit = (
             supabase.table("recetas")
             .select("*, receta_detalles(*, insumos(*))")
@@ -586,6 +589,7 @@ def show_modulo_recetas():
 
             if "edit_current_id" not in st.session_state or st.session_state.edit_current_id != receta_obj["id"]:
                 st.session_state.edit_current_id = receta_obj["id"]
+                st.session_state.edit_item_idx = None
                 st.session_state.edit_nombre = receta_obj["nombre"]
                 st.session_state.edit_descripcion = receta_obj.get("descripcion", "") or ""
                 st.session_state.edit_rendimiento = int(receta_obj.get("rendimiento_porciones") or 1)
@@ -619,11 +623,11 @@ def show_modulo_recetas():
 
             res_ins_all = supabase.table("insumos").select("*").order("nombre").execute()
             todos_los_insumos = res_ins_all.data or []
+            todos_los_insumos_dict = {i["nombre"]: i for i in todos_los_insumos}
 
             st.markdown("#### 🥣 Composición de Ingredientes y Packaging")
 
             if todos_los_insumos:
-                todos_los_insumos_dict = {i["nombre"]: i for i in todos_los_insumos}
                 col_add1, col_add2, col_add3 = st.columns([4, 2, 2])
                 ins_sel_edit = col_add1.selectbox(
                     "Añadir Insumo o Packaging",
@@ -656,27 +660,77 @@ def show_modulo_recetas():
 
             if st.session_state.edit_detalles:
                 st.caption("Detalle actual de la receta:")
-                eh1, eh2, eh3, eh4, eh5, eh6 = st.columns([3, 2, 2, 2, 2, 1])
+                eh1, eh2, eh3, eh4, eh5, eh6, eh7 = st.columns([3, 2, 2, 1.5, 1.5, 0.8, 0.8])
                 eh1.markdown("**Insumo / Ítem**")
                 eh2.markdown("**Rubro**")
                 eh3.markdown("**Cantidad**")
                 eh4.markdown("**Costo U.**")
                 eh5.markdown("**Subtotal**")
-                eh6.markdown("**Quitar**")
+                eh6.markdown("**Editar**")
+                eh7.markdown("**Quitar**")
 
                 idx_to_remove = None
+                opciones_ins_edit = list(todos_los_insumos_dict.keys())
+
                 for idx, item in enumerate(st.session_state.edit_detalles):
-                    ef1, ef2, ef3, ef4, ef5, ef6 = st.columns([3, 2, 2, 2, 2, 1])
+                    ef1, ef2, ef3, ef4, ef5, ef6, ef7 = st.columns([3, 2, 2, 1.5, 1.5, 0.8, 0.8])
                     ef1.write(item["nombre"])
                     ef2.write(item["rubro"])
                     ef3.write(f"{item['cantidad']} {item['unidad']}")
                     ef4.write(f"${item['costo_u']:,.2f}")
                     ef5.write(f"${item['subtotal']:,.2f}")
-                    if ef6.button("🗑️", key=f"del_edit_item_{idx}", help="Quitar ítem"):
+
+                    if ef6.button("✏️", key=f"btn_edit_row_{idx}", help="Editar ítem"):
+                        st.session_state.edit_item_idx = idx
+                        st.rerun()
+
+                    if ef7.button("🗑️", key=f"del_edit_item_{idx}", help="Quitar ítem"):
                         idx_to_remove = idx
+
+                    if st.session_state.edit_item_idx == idx and opciones_ins_edit:
+                        with st.container(border=True):
+                            st.markdown(f"**Editando ítem #{idx + 1}:** {item['nombre']}")
+                            idx_default = opciones_ins_edit.index(item["nombre"]) if item["nombre"] in opciones_ins_edit else 0
+
+                            iec1, iec2, iec3, iec4 = st.columns([3, 2, 1.5, 1.5])
+                            nuevo_nombre_ins = iec1.selectbox(
+                                "Insumo o Packaging",
+                                options=opciones_ins_edit,
+                                index=idx_default,
+                                key=f"edit_row_sel_{idx}"
+                            )
+                            nuevo_ins_obj = todos_los_insumos_dict[nuevo_nombre_ins]
+                            nueva_cant_ins = iec2.number_input(
+                                f"Cantidad ({nuevo_ins_obj['unidad_medida']})",
+                                min_value=0.01,
+                                step=1.0,
+                                format="%.2f",
+                                value=float(item["cantidad"]),
+                                key=f"edit_row_cant_{idx}"
+                            )
+
+                            if iec3.button("💾 Aplicar", key=f"apply_edit_row_{idx}", use_container_width=True):
+                                nuevo_costo_u = float(nuevo_ins_obj["costo_unidad"] or 0)
+                                rubro_nuevo = nuevo_ins_obj.get("rubro", "Sin Rubro")
+                                st.session_state.edit_detalles[idx] = {
+                                    "insumo_id": nuevo_ins_obj["id"],
+                                    "nombre": nuevo_ins_obj["nombre"],
+                                    "rubro": rubro_nuevo,
+                                    "cantidad": nueva_cant_ins,
+                                    "unidad": nuevo_ins_obj["unidad_medida"],
+                                    "costo_u": nuevo_costo_u,
+                                    "subtotal": nueva_cant_ins * nuevo_costo_u
+                                }
+                                st.session_state.edit_item_idx = None
+                                st.rerun()
+
+                            if iec4.button("✖️ Cancelar", key=f"cancel_edit_row_{idx}", use_container_width=True):
+                                st.session_state.edit_item_idx = None
+                                st.rerun()
 
                 if idx_to_remove is not None:
                     st.session_state.edit_detalles.pop(idx_to_remove)
+                    st.session_state.edit_item_idx = None
                     st.rerun()
 
             if st.session_state.edit_detalles:
@@ -726,6 +780,7 @@ def show_modulo_recetas():
                             st.success(f"🎉 ¡Receta **'{edit_nombre.strip()}'** actualizada con éxito!")
                             del st.session_state.edit_current_id
                             del st.session_state.edit_detalles
+                            st.session_state.edit_item_idx = None
                             st.rerun()
                         except Exception as e:
                             st.error(f"Error al actualizar la receta: {e}")
